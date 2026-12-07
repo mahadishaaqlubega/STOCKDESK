@@ -1,6 +1,7 @@
 const { QueryTypes } = require('sequelize');
-const { Product, Customer, sequelize } = require('../models');
+const { Product, Customer, Sale, Setting, sequelize } = require('../models');
 const auditController = require('./auditController');
+const { createCustomerOpeningBalance, parseSince } = require('../utils/openingBalance');
 
 // Spreadsheet import. The browser reads the file and posts plain rows; this
 // validates every row and either reports what would happen (dryRun) or
@@ -164,6 +165,11 @@ exports.importCustomers = async (req, res, next) => {
     const digits = (v) => String(v || '').replace(/\D/g, '').slice(-9);
 
     const existing = await Customer.findAll({ where: { shopId }, attributes: ['id', 'name', 'phone', 'whatsapp', 'email', 'address', 'notes'], raw: true });
+    // Customers who already have an old debt recorded: importing the same
+    // file twice must not add it twice.
+    const withOldDebt = new Set(
+      (await Sale.findAll({ where: { shopId, isOpeningBalance: true }, attributes: ['customerId'], raw: true })).map((s) => s.customerId)
+    );
     const byPhone = new Map(existing.filter((c) => digits(c.phone).length >= 7).map((c) => [digits(c.phone), c]));
     const byName = new Map(existing.map((c) => [String(c.name).trim().toLowerCase(), c]));
     const seen = new Map();
@@ -176,6 +182,10 @@ exports.importCustomers = async (req, res, next) => {
       const fail = (message) => ({ row: rowNumber, name: name || '(no name)', action: 'error', message });
       if (!name) return fail('Name is missing');
       if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail('Email is not valid');
+      const oldDebt = amount(raw.openingBalance);
+      if (oldDebt !== null && (!Number.isFinite(oldDebt) || oldDebt < 0)) return fail('Old debt must be an amount (0 or more)');
+      if (oldDebt !== null && oldDebt > 9999999999.99) return fail('Old debt is too large');
+      const debt = oldDebt ? Math.round(oldDebt * 100) / 100 : 0;
       const key = digits(phone).length >= 7 ? `p:${digits(phone)}` : `n:${name.toLowerCase()}`;
       if (seen.has(key)) return fail(`Same customer as row ${seen.get(key)}`);
       seen.set(key, rowNumber);
@@ -189,29 +199,47 @@ exports.importCustomers = async (req, res, next) => {
         address: text(raw.address) || match?.address || null,
         notes: text(raw.notes, 2000) || match?.notes || null,
       };
-      if (!match) return { row: rowNumber, name, action: 'create', fields };
+      if (!match) return { row: rowNumber, name, action: 'create', fields, oldDebt: debt, ...(debt ? { changes: [`old debt ${debt.toLocaleString('en-US')}`] } : {}) };
       const changes = Object.keys(fields).filter((k) => String(fields[k] ?? '').trim() !== String(match[k] ?? '').trim());
-      return changes.length ? { row: rowNumber, name, action: 'update', id: match.id, fields, changes } : { row: rowNumber, name, action: 'unchanged', id: match.id };
+      const addDebt = debt > 0 && !withOldDebt.has(match.id);
+      if (addDebt) changes.push(`old debt ${debt.toLocaleString('en-US')}`);
+      else if (debt > 0) changes.push('old debt already recorded, not added again');
+      const updating = changes.length > 0 && (addDebt || changes.some((c) => !c.startsWith('old debt')));
+      return updating
+        ? { row: rowNumber, name, action: 'update', id: match.id, fields, changes, oldDebt: addDebt ? debt : 0 }
+        : { row: rowNumber, name, action: 'unchanged', id: match.id, ...(changes.length ? { changes } : {}) };
     });
 
     const created = results.filter((r) => r.action === 'create').length;
     const updated = results.filter((r) => r.action === 'update').length;
     const unchanged = results.filter((r) => r.action === 'unchanged').length;
-    const report = results.map(({ fields, ...rest }) => rest);
+    const report = results.map(({ fields, oldDebt, ...rest }) => rest);
     if (dryRun || results.some((r) => r.action === 'error')) {
       return finish(res, { dryRun, results: report, created, updated, unchanged });
     }
 
     transaction = await sequelize.transaction();
-    const toCreate = results.filter((r) => r.action === 'create').map((r) => ({ ...r.fields, shopId, isActive: true }));
-    for (let i = 0; i < toCreate.length; i += 500) {
-      await Customer.bulkCreate(toCreate.slice(i, i + 500), { transaction });
+    const createRows = results.filter((r) => r.action === 'create');
+    const debts = []; // [customerId, amount]
+    for (let i = 0; i < createRows.length; i += 500) {
+      const batch = createRows.slice(i, i + 500);
+      const saved = await Customer.bulkCreate(batch.map((r) => ({ ...r.fields, shopId, isActive: true })), { transaction, returning: true });
+      batch.forEach((r, j) => { if (r.oldDebt > 0) debts.push([saved[j].id, r.oldDebt]); });
     }
     for (const r of results.filter((x) => x.action === 'update')) {
       await Customer.update(r.fields, { where: { id: r.id, shopId }, transaction });
+      if (r.oldDebt > 0) debts.push([r.id, r.oldDebt]);
+    }
+    if (debts.length) {
+      const settings = await Setting.findOne({ where: { shopId }, attributes: ['currency'], transaction });
+      const since = parseSince(null);
+      for (const [customerId, value] of debts) {
+        await createCustomerOpeningBalance({ shopId, customerId, userId: req.user.id, amount: value, since, currency: settings?.currency, transaction });
+      }
     }
     await transaction.commit();
-    await auditController.logAction(req.user.id, shopId, 'IMPORT', 'CUSTOMER', null, { created, updated, unchanged }, req);
+    const oldDebtTotal = Math.round(debts.reduce((sum, [, value]) => sum + value, 0) * 100) / 100;
+    await auditController.logAction(req.user.id, shopId, 'IMPORT', 'CUSTOMER', null, { created, updated, unchanged, oldDebts: debts.length, oldDebtTotal }, req);
     finish(res, { dryRun: false, results: report, created, updated, unchanged });
   } catch (error) {
     if (transaction && !transaction.finished) await transaction.rollback();

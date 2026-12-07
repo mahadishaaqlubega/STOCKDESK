@@ -68,7 +68,7 @@ async function cashSummary(session, until, transaction) {
 
   const [sales, creditPayments, returns, expenses, supplierPayments, movements] = await Promise.all([
     Sale.findAll({
-      where: { shopId, createdAt },
+      where: { shopId, createdAt, isOpeningBalance: false },
       attributes: ['paymentMethod', 'total', 'paymentSplits'],
       raw: true,
       transaction,

@@ -84,7 +84,7 @@ exports.getProfile = async (req, res, next) => {
 
       const [products, sales, customers] = await Promise.all([
         Product.count({ where: { shopId: user.shopId } }),
-        Sale.count({ where: { shopId: user.shopId } }),
+        Sale.count({ where: { shopId: user.shopId, isOpeningBalance: false } }),
         Customer.count({ where: { shopId: user.shopId } }),
       ]);
       stats = { products, sales, customers };

@@ -191,7 +191,7 @@ async function branchSnapshot(shop, { rangeStart, rangeEnd, start, end, trendSta
     safe(select(
       `SELECT to_char(s."createdAt", 'YYYY-MM-DD') AS "day", COALESCE(SUM(s."total"), 0)::float AS "sales"
        FROM "sales" s
-       WHERE s."shopId" = :shopId AND s."createdAt" >= :trendStart
+       WHERE s."shopId" = :shopId AND s."createdAt" >= :trendStart AND s."isOpeningBalance" = false
        GROUP BY to_char(s."createdAt", 'YYYY-MM-DD')`,
       { shopId, trendStart }
     ), []),

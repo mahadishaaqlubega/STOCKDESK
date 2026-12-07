@@ -9,6 +9,8 @@ import {
   fetchCustomerCredit,
   recordCreditPayment,
   recordCustomerReminder,
+  addCustomerOldDebt,
+  removeCustomerOldDebt,
   openPdf,
 } from '../utils/api';
 import { customerWhatsApp, reminderMessage, whatsappLink } from '../utils/whatsapp';
@@ -45,6 +47,14 @@ const initialForm = {
   priceTier: 'retail',
   loyaltyPercent: '',
   isActive: true,
+  oldDebt: '',
+  oldDebtSince: '',
+};
+
+const emptyOldDebt = { amount: '', since: '', notes: '' };
+const todayISO = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
 const paymentMethods = ['Cash', 'Mobile Money', 'Card'];
@@ -84,6 +94,9 @@ export default function Customers() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [savingCustomer, setSavingCustomer] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  // Old debt form inside the credit account (null = closed).
+  const [oldDebtForm, setOldDebtForm] = useState(null);
+  const [oldDebtSaving, setOldDebtSaving] = useState(false);
 
   useBodyScrollLock(Boolean(historyCustomer) || Boolean(pricesCustomer) || Boolean(deleteTarget) || Boolean(creditCustomer) || drawerOpen || importOpen);
 
@@ -129,12 +142,14 @@ export default function Customers() {
     if (savingCustomer) return;
     setSavingCustomer(true);
     try {
+      const { oldDebt, oldDebtSince, ...details } = form;
       if (form.id) {
-        await updateCustomer(form.id, form);
+        await updateCustomer(form.id, details);
         setMessage('Customer updated successfully.');
       } else {
-        await createCustomer(form);
-        setMessage('Customer added successfully.');
+        const owes = Number(oldDebt) > 0;
+        await createCustomer({ ...details, ...(owes ? { openingBalance: { amount: Number(oldDebt), since: oldDebtSince || undefined } } : {}) });
+        setMessage(owes ? `Customer added successfully with an old debt of ${formatMoney(oldDebt)}.` : 'Customer added successfully.');
       }
 
       resetForm();
@@ -199,10 +214,11 @@ export default function Customers() {
     }
   };
 
-  const openCredit = async (customer) => {
+  const openCredit = async (customer, { addOldDebt = false } = {}) => {
     setCreditCustomer(customer);
     setCreditData(null);
     setPaymentMessage('');
+    setOldDebtForm(addOldDebt ? { ...emptyOldDebt } : null);
     setCreditLoading(true);
     try {
       const data = await fetchCustomerCredit(customer.id);
@@ -212,6 +228,47 @@ export default function Customers() {
       setPaymentMessage(error.message);
     } finally {
       setCreditLoading(false);
+    }
+  };
+
+  const reloadCredit = async (customerId) => {
+    const data = await fetchCustomerCredit(customerId);
+    setCreditData(data);
+    setPaymentForm((prev) => ({ amount: data.balance > 0 ? String(data.balance) : '', method: prev.method, notes: '' }));
+    loadCustomers();
+  };
+
+  const submitOldDebt = async (event) => {
+    event.preventDefault();
+    if (!creditCustomer || oldDebtSaving) return;
+    setOldDebtSaving(true);
+    setPaymentMessage('');
+    try {
+      await addCustomerOldDebt(creditCustomer.id, {
+        amount: Number(oldDebtForm.amount),
+        since: oldDebtForm.since || undefined,
+        notes: oldDebtForm.notes || undefined,
+      });
+      setOldDebtForm(null);
+      setPaymentMessage(`Old debt of ${formatMoney(oldDebtForm.amount)} added.`);
+      await reloadCredit(creditCustomer.id);
+    } catch (error) {
+      setPaymentMessage(error.message);
+    } finally {
+      setOldDebtSaving(false);
+    }
+  };
+
+  const removeOldDebt = async (sale) => {
+    if (!creditCustomer) return;
+    if (!window.confirm(`Remove the old debt of ${formatMoney(sale.balanceDue)}? Use this only if it was entered by mistake.`)) return;
+    setPaymentMessage('');
+    try {
+      await removeCustomerOldDebt(creditCustomer.id, sale.id);
+      setPaymentMessage('Old debt removed.');
+      await reloadCredit(creditCustomer.id);
+    } catch (error) {
+      setPaymentMessage(error.message);
     }
   };
 
@@ -362,7 +419,7 @@ export default function Customers() {
                 <tr>
                   <td colSpan="5" className="px-4 py-14 text-center">
                     <p className="text-sm font-medium text-[var(--text-primary)]">{owingOnly ? 'Nobody owes you money' : 'No customers found'}</p>
-                    <p className="mt-1 text-sm text-[var(--text-muted)]">{owingOnly ? 'Credit sales will appear here.' : 'Try another search, or add a customer.'}</p>
+                    <p className="mt-1 text-sm text-[var(--text-muted)]">{owingOnly ? "Credit sales and old debts will appear here. To add a debt from before StockDesk, open the customer's credit account." : 'Try another search, or add a customer.'}</p>
                   </td>
                 </tr>
               ) : (
@@ -490,6 +547,24 @@ export default function Customers() {
                   <span className="mt-1 block text-xs font-normal text-[var(--text-muted)]">The most this customer can owe when buying on credit.</span>
                 </label>
               ) : null}
+              {canDelete && !form.id ? (
+                <div className="app-panel-soft space-y-3 rounded-xl border p-3.5">
+                  <div>
+                    <p className="text-sm font-medium text-[var(--text-primary)]">Already owes you?</p>
+                    <p className="text-xs text-[var(--text-muted)]">Money this customer owed before you started using StockDesk, e.g. from your old book. It is added to what they owe, not to your sales.</p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className={label}>
+                      Old debt ({currency})
+                      <input type="number" min="0" step="any" inputMode="decimal" value={form.oldDebt} onChange={(event) => setForm((prev) => ({ ...prev, oldDebt: event.target.value }))} placeholder="0" className={field} />
+                    </label>
+                    <label className={label}>
+                      Owed since
+                      <input type="date" max={todayISO()} value={form.oldDebtSince} onChange={(event) => setForm((prev) => ({ ...prev, oldDebtSince: event.target.value }))} className={field} />
+                    </label>
+                  </div>
+                </div>
+              ) : null}
               {canDelete ? (
                 <div className={label}>
                   Prices
@@ -608,6 +683,11 @@ export default function Customers() {
                     </span>
                   </div>
                 ) : null}
+                {creditData && canDelete && !oldDebtForm ? (
+                  <button type="button" onClick={() => { setPaymentMessage(''); setOldDebtForm({ ...emptyOldDebt }); }} className="mt-2 text-sm font-medium text-[var(--accent-strong)] hover:underline">
+                    + Add old debt (owed before StockDesk)
+                  </button>
+                ) : null}
               </div>
               <button type="button" onClick={() => setCreditCustomer(null)} className="app-btn-subtle rounded-full p-2" aria-label="Close">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-4 w-4"><path d="M6 6l12 12M18 6L6 18" /></svg>
@@ -619,6 +699,30 @@ export default function Customers() {
                 Array.from({ length: 3 }).map((_, i) => <div key={i} className="h-14 animate-pulse rounded-xl bg-[var(--surface-secondary)]" />)
               ) : creditData ? (
                 <>
+                  {oldDebtForm ? (
+                    <form onSubmit={submitOldDebt} className="space-y-3 rounded-xl border border-[var(--accent)] p-4">
+                      <div>
+                        <p className="text-sm font-semibold text-[var(--text-primary)]">Add old debt</p>
+                        <p className="text-xs text-[var(--text-muted)]">Money {creditCustomer.name} owed you before you used StockDesk. It is added to what they owe. It does not count as a sale, profit or money received.</p>
+                      </div>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <label className={label}>
+                          Amount ({currency})
+                          <input type="number" min="0.01" step="any" inputMode="decimal" required autoFocus value={oldDebtForm.amount} onChange={(e) => setOldDebtForm((prev) => ({ ...prev, amount: e.target.value }))} className={field} />
+                        </label>
+                        <label className={label}>
+                          Owed since
+                          <input type="date" max={todayISO()} value={oldDebtForm.since} onChange={(e) => setOldDebtForm((prev) => ({ ...prev, since: e.target.value }))} className={field} />
+                        </label>
+                      </div>
+                      <input value={oldDebtForm.notes} onChange={(e) => setOldDebtForm((prev) => ({ ...prev, notes: e.target.value }))} maxLength={500} placeholder="Note (optional), e.g. cement in March, old book page 12" className="app-input w-full rounded-lg border px-3 py-2.5 text-sm" />
+                      <div className="flex gap-2">
+                        <button type="button" onClick={() => setOldDebtForm(null)} className="app-btn-secondary flex-1 rounded-lg border px-4 py-2.5 text-sm font-medium">Cancel</button>
+                        <button type="submit" disabled={oldDebtSaving} className="app-btn-primary flex-[2] rounded-lg px-4 py-2.5 text-sm font-medium disabled:opacity-60">{oldDebtSaving ? 'Saving…' : 'Add old debt'}</button>
+                      </div>
+                    </form>
+                  ) : null}
+
                   {creditData.balance > 0 ? (
                     <form onSubmit={submitPayment} className="app-panel-soft space-y-3 rounded-xl border p-4">
                       <p className="text-sm font-semibold text-[var(--text-primary)]">Receive a payment</p>
@@ -660,22 +764,36 @@ export default function Customers() {
                   )}
 
                   {paymentMessage ? (
-                    <div className={`rounded-xl px-4 py-3 text-sm ${paymentMessage.startsWith('Payment of') ? 'app-alert-success' : 'app-alert-danger'}`}>{paymentMessage}</div>
+                    <div className={`rounded-xl px-4 py-3 text-sm ${/^(Payment of|Old debt)/.test(paymentMessage) ? 'app-alert-success' : 'app-alert-danger'}`}>{paymentMessage}</div>
                   ) : null}
 
                   {creditData.openSales.length > 0 ? (
                     <div>
-                      <p className="mb-2 text-xs font-medium text-[var(--text-muted)]">Unpaid sales</p>
+                      <p className="mb-2 text-xs font-medium text-[var(--text-muted)]">Unpaid sales and old debts</p>
                       <div className="space-y-2">
                         {creditData.openSales.map((sale) => {
                           const overdue = sale.dueDate && new Date(`${sale.dueDate}T23:59:59`) < new Date();
+                          const old = sale.isOpeningBalance;
+                          // Removable only while nothing has been paid on it.
+                          const removable = old && canDelete && Number(sale.balanceDue) === Number(sale.creditAmount);
                           return (
                             <div key={sale.id} className="app-panel-soft flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm">
                               <div className="min-w-0">
-                                <p className="font-medium text-[var(--text-primary)]">{sale.receipt?.receiptNumber || `#${sale.id}`} · {new Date(sale.createdAt).toLocaleDateString()}</p>
-                                <p className={`text-xs ${overdue ? 'font-semibold text-red-500' : 'text-[var(--text-muted)]'}`}>
-                                  Total {formatMoney(sale.total)}{sale.dueDate ? ` · due ${sale.dueDate}${overdue ? ' (overdue)' : ''}` : ''}
+                                <p className="font-medium text-[var(--text-primary)]">
+                                  {old ? (
+                                    <>Old debt <span className="font-normal text-[var(--text-muted)]">· owed since {new Date(sale.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</span></>
+                                  ) : (
+                                    <>{sale.receipt?.receiptNumber || `#${sale.id}`} · {new Date(sale.createdAt).toLocaleDateString()}</>
+                                  )}
                                 </p>
+                                <p className={`text-xs ${overdue ? 'font-semibold text-red-500' : 'text-[var(--text-muted)]'}`}>
+                                  {old ? `Was ${formatMoney(sale.creditAmount)}` : `Total ${formatMoney(sale.total)}`}
+                                  {sale.dueDate ? ` · due ${sale.dueDate}${overdue ? ' (overdue)' : ''}` : ''}
+                                  {old && sale.notes ? ` · ${sale.notes}` : ''}
+                                </p>
+                                {removable ? (
+                                  <button type="button" onClick={() => removeOldDebt(sale)} className="mt-1 text-xs font-medium text-[var(--danger)] hover:underline">Remove (entered by mistake)</button>
+                                ) : null}
                               </div>
                               <span className="shrink-0 font-semibold text-amber-600">{formatMoney(sale.balanceDue)}</span>
                             </div>
@@ -696,7 +814,7 @@ export default function Customers() {
                             <div className="min-w-0">
                               <p className="text-[var(--text-primary)]">{new Date(payment.createdAt).toLocaleString()} · {payment.method}</p>
                               <p className="text-xs text-[var(--text-muted)]">
-                                Sale #{payment.saleId}{payment.receivedBy ? ` · by ${payment.receivedBy.name}` : ''}{payment.notes ? ` · ${payment.notes}` : ''}
+                                {payment.sale?.isOpeningBalance ? 'Old debt' : `Sale #${payment.saleId}`}{payment.receivedBy ? ` · by ${payment.receivedBy.name}` : ''}{payment.notes ? ` · ${payment.notes}` : ''}
                               </p>
                             </div>
                             <span className="shrink-0 font-semibold text-[var(--success)]">+{formatMoney(payment.amount)}</span>
@@ -741,8 +859,11 @@ export default function Customers() {
           submit={importCustomers}
           template={{
             filename: 'stockdesk-customers-template.xlsx',
-            columns: CUSTOMER_SHEET_COLUMNS,
-            rows: [{ name: 'Grace Namukasa', phone: '0772 000 111', whatsapp: '', email: '', address: 'Masaka', notes: 'Buys screens wholesale' }],
+            columns: [...CUSTOMER_SHEET_COLUMNS, { header: 'Old debt', key: 'openingBalance', width: 14 }],
+            rows: [
+              { name: 'Grace Namukasa', phone: '0772 000 111', whatsapp: '', email: '', address: 'Masaka', notes: 'Buys screens wholesale', openingBalance: '' },
+              { name: 'John Ssemakula', phone: '0701 222 333', whatsapp: '', email: '', address: 'Kampala', notes: 'From the old debt book', openingBalance: 150000 },
+            ],
           }}
           onClose={() => setImportOpen(false)}
           onDone={() => loadCustomers()}

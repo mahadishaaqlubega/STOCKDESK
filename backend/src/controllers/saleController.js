@@ -422,7 +422,8 @@ exports.listSales = async (req, res, next) => {
     const limit = Math.min(500, Math.max(1, parseInt(req.query.limit, 10) || 100));
     const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
     const q = String(req.query.q || '').trim();
-    const where = { shopId: req.user.shopId };
+    // Old debts recorded from before StockDesk are not sales.
+    const where = { shopId: req.user.shopId, isOpeningBalance: false };
     if (q) {
       const receipt = /^(?:sd-?)?0*(\d+)$/i.exec(q);
       if (receipt) {

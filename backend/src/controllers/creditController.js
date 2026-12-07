@@ -3,6 +3,7 @@ const { autoPaymentThanks } = require('../services/customerEmails');
 const { Op, QueryTypes } = require('sequelize');
 const { Customer, Sale, Receipt, CreditPayment, User, sequelize } = require('../models');
 const auditController = require('./auditController');
+const { parseOpeningBalance, createCustomerOpeningBalance, removeCustomerOpeningBalance } = require('../utils/openingBalance');
 
 const PAYMENT_METHODS = ['Cash', 'Card', 'Mobile Money'];
 
@@ -66,14 +67,17 @@ exports.customerStatement = async (req, res, next) => {
     const [openSales, payments] = await Promise.all([
       Sale.findAll({
         where: { shopId: req.user.shopId, customerId: customer.id, balanceDue: { [Op.gt]: 0 } },
-        attributes: ['id', 'total', 'creditAmount', 'balanceDue', 'dueDate', 'currency', 'createdAt'],
+        attributes: ['id', 'total', 'creditAmount', 'balanceDue', 'dueDate', 'currency', 'createdAt', 'isOpeningBalance', 'notes'],
         include: [{ model: Receipt, as: 'receipt', attributes: ['receiptNumber'] }],
-        order: [['createdAt', 'ASC']],
+        order: [['createdAt', 'ASC'], ['id', 'ASC']],
       }),
       CreditPayment.findAll({
         where: { shopId: req.user.shopId, customerId: customer.id },
         attributes: ['id', 'saleId', 'amount', 'method', 'receiptGroup', 'notes', 'createdAt'],
-        include: [{ model: User, as: 'receivedBy', attributes: ['id', 'name'] }],
+        include: [
+          { model: User, as: 'receivedBy', attributes: ['id', 'name'] },
+          { model: Sale, as: 'sale', attributes: ['id', 'isOpeningBalance'] },
+        ],
         order: [['createdAt', 'DESC']],
         limit: 100,
       }),
@@ -188,6 +192,66 @@ exports.recordPayment = async (req, res, next) => {
       allocations,
       balance: roundMoney(outstanding - amount),
     });
+  } catch (error) {
+    if (transaction && !transaction.finished) await transaction.rollback();
+    next(error);
+  }
+};
+
+// POST /api/customers/:id/opening-balance - { amount, since?, dueDate?, notes? }.
+// Records money the customer already owed before the shop used StockDesk.
+exports.addOpeningBalance = async (req, res, next) => {
+  try {
+    const entry = parseOpeningBalance(req.body);
+    const customer = await Customer.findOne({ where: { id: req.params.id, shopId: req.user.shopId }, attributes: ['id', 'name'] });
+    if (!customer) return res.status(404).json({ message: 'Customer not found' });
+
+    const sale = await createCustomerOpeningBalance({
+      shopId: req.user.shopId,
+      customerId: customer.id,
+      userId: req.user.id,
+      ...entry,
+    });
+    await auditController.logAction(
+      req.user.id,
+      req.user.shopId,
+      'CREATE',
+      'OPENING_BALANCE',
+      customer.id,
+      { customer: customer.name, saleId: sale.id, amount: entry.amount, since: entry.since.day, dueDate: entry.dueDate },
+      req
+    );
+    res.status(201).json({ id: sale.id, amount: entry.amount, since: entry.since.day, dueDate: entry.dueDate, notes: entry.notes });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// DELETE /api/customers/:id/opening-balance/:saleId - only while nothing
+// has been paid on it.
+exports.removeOpeningBalance = async (req, res, next) => {
+  let transaction;
+  try {
+    const customer = await Customer.findOne({ where: { id: req.params.id, shopId: req.user.shopId }, attributes: ['id', 'name'] });
+    if (!customer) return res.status(404).json({ message: 'Customer not found' });
+    transaction = await sequelize.transaction();
+    const sale = await removeCustomerOpeningBalance({
+      shopId: req.user.shopId,
+      customerId: customer.id,
+      saleId: Number(req.params.saleId),
+      transaction,
+    });
+    await transaction.commit();
+    await auditController.logAction(
+      req.user.id,
+      req.user.shopId,
+      'DELETE',
+      'OPENING_BALANCE',
+      customer.id,
+      { customer: customer.name, saleId: sale.id, amount: Number(sale.creditAmount) },
+      req
+    );
+    res.status(204).send();
   } catch (error) {
     if (transaction && !transaction.finished) await transaction.rollback();
     next(error);

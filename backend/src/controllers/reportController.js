@@ -128,7 +128,7 @@ exports.dashboardStats = async (req, res, next) => {
            COALESCE(SUM(s."total"), 0) AS "sales",
            COUNT(s.id)::int AS "orders"
          FROM "sales" s
-         WHERE s."shopId" = :shopId AND s."createdAt" >= :start
+         WHERE s."shopId" = :shopId AND s."createdAt" >= :start AND s."isOpeningBalance" = false
          GROUP BY to_char(s."createdAt", 'YYYY-MM-DD')
          ORDER BY day`,
         { replacements: { shopId, start: sevenDaysAgo }, type: sequelize.QueryTypes.SELECT }
@@ -149,7 +149,7 @@ exports.dailySales = async (req, res, next) => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const sales = await Sale.findAll({
-      where: { shopId: req.user.shopId, createdAt: { [Op.gte]: today } },
+      where: { shopId: req.user.shopId, isOpeningBalance: false, createdAt: { [Op.gte]: today } },
       order: [['createdAt', 'DESC']],
     });
     res.json(sales);
@@ -164,7 +164,7 @@ exports.monthlySales = async (req, res, next) => {
     start.setDate(1);
     start.setHours(0, 0, 0, 0);
     const sales = await Sale.findAll({
-      where: { shopId: req.user.shopId, createdAt: { [Op.gte]: start } },
+      where: { shopId: req.user.shopId, isOpeningBalance: false, createdAt: { [Op.gte]: start } },
       order: [['createdAt', 'DESC']],
     });
     res.json(sales);
@@ -243,7 +243,7 @@ exports.bestSelling = async (req, res, next) => {
 exports.salesByCashier = async (req, res, next) => {
   try {
     const report = await Sale.findAll({
-      where: { shopId: req.user.shopId },
+      where: { shopId: req.user.shopId, isOpeningBalance: false },
       attributes: ['cashierId', [fn('SUM', col('Sale.total')), 'revenue'], [fn('COUNT', col('Sale.id')), 'salesCount']],
       include: [{ model: User, as: 'cashier', attributes: ['name'], where: { shopId: req.user.shopId } }],
       group: ['Sale.cashierId', 'cashier.id'],
@@ -268,7 +268,7 @@ exports.rangeReport = async (req, res, next) => {
       // was 31 MB and a minute of database time when every item was included.
       // Totals come from `metrics`, which always covers the whole range.
       Sale.findAll({
-        where: { shopId: req.user.shopId, createdAt: { [Op.gte]: rangeStart, [Op.lte]: rangeEnd } },
+        where: { shopId: req.user.shopId, isOpeningBalance: false, createdAt: { [Op.gte]: rangeStart, [Op.lte]: rangeEnd } },
         attributes: ['id', 'createdAt', 'total', 'taxAmount', 'discount', 'paymentMethod', 'balanceDue', 'priceTier'],
         include: [
           { model: User, as: 'cashier', attributes: ['id', 'name'] },
@@ -290,7 +290,7 @@ exports.rangeReport = async (req, res, next) => {
       }),
       // Retail vs wholesale takings for the whole range.
       Sale.findAll({
-        where: { shopId: req.user.shopId, createdAt: { [Op.gte]: rangeStart, [Op.lte]: rangeEnd } },
+        where: { shopId: req.user.shopId, isOpeningBalance: false, createdAt: { [Op.gte]: rangeStart, [Op.lte]: rangeEnd } },
         attributes: ['priceTier', [fn('COUNT', col('id')), 'orders'], [fn('SUM', col('total')), 'total']],
         group: ['priceTier'],
         raw: true,
@@ -451,7 +451,7 @@ exports.belowCost = async (req, res, next) => {
       `WITH recent AS (
          SELECT s.id, s."createdAt", s.discount, s."priceTier", s."cashierId", s."customerId"
          FROM "sales" s
-         WHERE s."shopId" = :shopId AND s."createdAt" >= :since
+         WHERE s."shopId" = :shopId AND s."createdAt" >= :since AND s."isOpeningBalance" = false
        ),
        subtotals AS (
          SELECT si."saleId", SUM(si.price * si.quantity) AS "subtotal"
@@ -500,7 +500,7 @@ exports.belowCost = async (req, res, next) => {
 exports.customerSales = async (req, res, next) => {
   try {
     const sales = await Sale.findAll({
-      where: { shopId: req.user.shopId, customerId: req.params.customerId },
+      where: { shopId: req.user.shopId, customerId: req.params.customerId, isOpeningBalance: false },
       include: [
         { model: SaleItem, as: 'items', required: false, include: [{ model: Product, attributes: ['id', 'name'] }] },
         { model: User, as: 'cashier', attributes: ['id', 'name'] },

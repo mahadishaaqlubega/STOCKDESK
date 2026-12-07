@@ -62,6 +62,7 @@ async function getMetricsForRange(shopId, start, end) {
          SELECT s.id, s."total", s."taxAmount", s."discount", s."creditAmount"
          FROM "sales" s
          WHERE s."shopId" = :shopId AND s."createdAt" >= :start AND s."createdAt" <= :end
+           AND s."isOpeningBalance" = false
        ),
        sold AS (
          SELECT COALESCE(SUM(${LINE_UNIT_COST} * si."quantity"), 0) AS "cost",

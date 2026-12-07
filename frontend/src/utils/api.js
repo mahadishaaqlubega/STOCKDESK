@@ -251,6 +251,9 @@ export const deleteCustomerPrice = (id, productId) => request(`/customers/${id}/
 export const deleteCustomer = (id) => request(`/customers/${id}`, { method: 'DELETE' });
 export const fetchCustomerCredit = (id) => request(`/customers/${id}/credit`);
 export const recordCreditPayment = (id, body) => request(`/customers/${id}/payments`, { method: 'POST', body: JSON.stringify(body) });
+// Old debts from before the shop used StockDesk: { amount, since?, dueDate?, notes? }.
+export const addCustomerOldDebt = (id, body) => request(`/customers/${id}/opening-balance`, { method: 'POST', body: JSON.stringify(body) });
+export const removeCustomerOldDebt = (id, saleId) => request(`/customers/${id}/opening-balance/${saleId}`, { method: 'DELETE' });
 export const recordCustomerReminder = (id, body) => request(`/customers/${id}/reminders`, { method: 'POST', body: JSON.stringify(body) });
 export const shareSaleReceipt = (id) => request(`/sales/${id}/share`, { method: 'POST' });
 export const emailSaleReceipt = (id, email, saveToCustomer = false) => request(`/sales/${id}/email`, { method: 'POST', body: JSON.stringify({ email, saveToCustomer }) });
@@ -271,6 +274,8 @@ export const updateSupplier = (id, body) => request(`/suppliers/${id}`, { method
 export const deleteSupplier = (id) => request(`/suppliers/${id}`, { method: 'DELETE' });
 export const fetchSupplierStatement = (id) => request(`/suppliers/${id}/statement`);
 export const paySupplier = (id, body) => request(`/suppliers/${id}/payments`, { method: 'POST', body: JSON.stringify(body) });
+export const addSupplierOldDebt = (id, body) => request(`/suppliers/${id}/opening-balance`, { method: 'POST', body: JSON.stringify(body) });
+export const removeSupplierOldDebt = (id, purchaseId) => request(`/suppliers/${id}/opening-balance/${purchaseId}`, { method: 'DELETE' });
 export const fetchPurchases = ({ supplierId, unpaid, limit = 50, offset = 0 } = {}) => {
   const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
   if (supplierId) params.set('supplierId', String(supplierId));
