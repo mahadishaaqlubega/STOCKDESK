@@ -27,6 +27,11 @@ function receiptNumberFor(sale) {
   return sale.receipt?.receiptNumber || `SD-${String(sale.id).padStart(6, '0')}`;
 }
 
+// How a debt line is named on statements and reminders.
+function debtLabel(sale) {
+  return sale.isOpeningBalance ? 'Old debt' : receiptNumberFor(sale);
+}
+
 function shopInfo(settings) {
   return {
     name: settings?.shop?.name || settings?.shopName || 'StockDesk',
@@ -190,8 +195,8 @@ async function customerStatementPdf(shopId, customerId) {
   const open = await Sale.findAll({
     where: { shopId, customerId, balanceDue: { [Op.gt]: 0 } },
     include: [{ model: Receipt, as: 'receipt', attributes: ['receiptNumber'] }],
-    attributes: ['id', 'createdAt', 'total', 'balanceDue', 'dueDate'],
-    order: [['createdAt', 'ASC']],
+    attributes: ['id', 'createdAt', 'total', 'creditAmount', 'balanceDue', 'dueDate', 'isOpeningBalance', 'notes'],
+    order: [['createdAt', 'ASC'], ['id', 'ASC']],
   });
   const shop = shopInfo(settings);
   const currency = settings?.currency || 'UGX';
@@ -203,8 +208,10 @@ async function customerStatementPdf(shopId, customerId) {
     seller: { name: shop.name, lines: [shop.address, shop.phone] },
     shop: { name: customer.name, phone: customer.phone, email: customer.email, location: customer.address },
     items: open.map((s) => ({
-      description: `Sale ${receiptNumberFor(s)}`,
-      detail: `${fmtDate(s.createdAt)} · due ${fmtDate(dueOf(s))} · sale total ${currency} ${Number(s.total).toLocaleString('en-US')}${dueOf(s) < new Date() ? ' · OVERDUE' : ''}`,
+      description: s.isOpeningBalance ? 'Old debt (balance brought forward)' : `Sale ${receiptNumberFor(s)}`,
+      detail: s.isOpeningBalance
+        ? `Owed since ${fmtDate(s.createdAt)} · due ${fmtDate(dueOf(s))} · originally ${currency} ${Number(s.creditAmount).toLocaleString('en-US')}${s.notes ? ` · ${s.notes}` : ''}${dueOf(s) < new Date() ? ' · OVERDUE' : ''}`
+        : `${fmtDate(s.createdAt)} · due ${fmtDate(dueOf(s))} · sale total ${currency} ${Number(s.total).toLocaleString('en-US')}${dueOf(s) < new Date() ? ' · OVERDUE' : ''}`,
       quantity: 1,
       unitPrice: Number(s.balanceDue),
     })),
@@ -248,8 +255,8 @@ async function runPaymentReminders(now = new Date()) {
       const open = await Sale.findAll({
         where: { shopId, customerId: customer.id, balanceDue: { [Op.gt]: 0 } },
         include: [{ model: Receipt, as: 'receipt', attributes: ['receiptNumber'] }],
-        attributes: ['id', 'createdAt', 'balanceDue', 'dueDate'],
-        order: [['createdAt', 'ASC']],
+        attributes: ['id', 'createdAt', 'balanceDue', 'dueDate', 'isOpeningBalance'],
+        order: [['createdAt', 'ASC'], ['id', 'ASC']],
       });
       if (!open.length) continue;
       const dueOf = (s) => (s.dueDate ? new Date(`${s.dueDate}T23:59:59`) : new Date(new Date(s.createdAt).getTime() + 30 * DAY));
@@ -265,7 +272,7 @@ async function runPaymentReminders(now = new Date()) {
         const due = dueOf(s);
         const late = due < now;
         return `<tr>
-          <td style="padding:8px 0;border-bottom:1px solid #e2e8f0;font-size:14px;color:#1e293b;">${escapeHtml(receiptNumberFor(s))}<br><span style="font-size:12px;color:#64748b;">${escapeHtml(fmtDate(s.createdAt))} · due ${escapeHtml(fmtDate(due))}${late ? ' · <b style="color:#b91c1c;">overdue</b>' : ''}</span></td>
+          <td style="padding:8px 0;border-bottom:1px solid #e2e8f0;font-size:14px;color:#1e293b;">${escapeHtml(debtLabel(s))}<br><span style="font-size:12px;color:#64748b;">${escapeHtml(fmtDate(s.createdAt))} · due ${escapeHtml(fmtDate(due))}${late ? ' · <b style="color:#b91c1c;">overdue</b>' : ''}</span></td>
           <td align="right" style="padding:8px 0;border-bottom:1px solid #e2e8f0;font-size:14px;font-weight:600;color:#1e293b;white-space:nowrap;">${escapeHtml(money(s.balanceDue))}</td>
         </tr>`;
       }).join('');
@@ -288,7 +295,7 @@ async function runPaymentReminders(now = new Date()) {
           ],
           details: [['Total outstanding', money(total), { strong: true, color: overdue ? '#b91c1c' : '#b45309' }]],
           extraHtml: `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:4px 0 6px;">${rows}</table>`,
-          extraText: open.map((s) => `${receiptNumberFor(s)}: ${money(s.balanceDue)} (due ${fmtDate(dueOf(s))})`).join('\n'),
+          extraText: open.map((s) => `${debtLabel(s)}: ${money(s.balanceDue)} (due ${fmtDate(dueOf(s))})`).join('\n'),
           note: 'Questions about your balance? Reply to this email and the shop will get back to you.',
         });
         customer.lastEmailReminderAt = now;

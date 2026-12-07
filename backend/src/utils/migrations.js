@@ -233,6 +233,10 @@ const STATEMENTS = [
   { name: 'index: transfers to a shop', sql: `CREATE INDEX IF NOT EXISTS "stock_transfers_to_idx" ON "stock_transfers" ("toShopId", "status");` },
   { name: 'index: transfer items by transfer', sql: `CREATE INDEX IF NOT EXISTS "stock_transfer_items_transfer_idx" ON "stock_transfer_items" ("transferId");` },
   { name: 'index: payments by batch', sql: `CREATE INDEX IF NOT EXISTS "subscription_payments_batch_idx" ON "subscription_payments" ("batchId") WHERE "batchId" IS NOT NULL;` },
+  // Old debts recorded when a shop starts using StockDesk.
+  { name: 'sales.isOpeningBalance', sql: `ALTER TABLE IF EXISTS "sales" ADD COLUMN IF NOT EXISTS "isOpeningBalance" BOOLEAN NOT NULL DEFAULT false;` },
+  { name: 'sales.notes', sql: `ALTER TABLE IF EXISTS "sales" ADD COLUMN IF NOT EXISTS "notes" TEXT;` },
+  { name: 'purchases.isOpeningBalance', sql: `ALTER TABLE IF EXISTS "purchases" ADD COLUMN IF NOT EXISTS "isOpeningBalance" BOOLEAN NOT NULL DEFAULT false;` },
 ];
 
 async function runMigrations(sequelize) {

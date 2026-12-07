@@ -108,7 +108,8 @@ export function reminderMessage(customer, balance, settings, openSales = []) {
   const lines = openSales.slice(0, 8).map((sale) => {
     const overdue = sale.dueDate && new Date(`${sale.dueDate}T23:59:59`) < today;
     const due = sale.dueDate ? `, ${overdue ? 'was due' : 'due'} ${dueDate(sale.dueDate)}` : '';
-    return `• ${sale.receipt?.receiptNumber || `#${sale.id}`} (${shortDate(sale.createdAt)}): ${formatMoney(currency, sale.balanceDue)}${due}`;
+    const label = sale.isOpeningBalance ? 'Old balance' : sale.receipt?.receiptNumber || `#${sale.id}`;
+    return `• ${label} (${shortDate(sale.createdAt)}): ${formatMoney(currency, sale.balanceDue)}${due}`;
   });
   const anyOverdue = openSales.some((sale) => sale.dueDate && new Date(`${sale.dueDate}T23:59:59`) < today);
 

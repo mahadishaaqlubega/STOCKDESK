@@ -1,6 +1,7 @@
-const { Customer, CustomerPrice, Product, Sale } = require('../models');
+const { Customer, CustomerPrice, Product, Sale, sequelize } = require('../models');
 const auditController = require('./auditController');
-const { Op, fn, col } = require('sequelize');
+const { Op, fn, col, literal } = require('sequelize');
+const { parseOpeningBalance, createCustomerOpeningBalance } = require('../utils/openingBalance');
 
 function normalizeCustomerPayload(body, { allowCreditLimit = false } = {}) {
   const payload = {
@@ -62,7 +63,8 @@ exports.listCustomers = async (req, res, next) => {
       where,
       attributes: {
         include: [
-          [fn('COUNT', col('sales.id')), 'salesCount'],
+          // Old debts are not purchases.
+          [literal('COUNT("sales"."id") FILTER (WHERE "sales"."isOpeningBalance" = false)'), 'salesCount'],
           [fn('COALESCE', fn('SUM', col('sales.balanceDue')), 0), 'balance'],
         ],
       },
@@ -104,10 +106,41 @@ exports.createCustomer = async (req, res, next) => {
       return res.status(400).json({ message: 'Customer name is required' });
     }
 
-    const customer = await Customer.create({
-      ...payload,
-      shopId: req.user.shopId,
-    });
+    // Optional old debt the customer already owes (owner only), saved with
+    // the customer so neither exists without the other.
+    const ob = req.body.openingBalance;
+    const hasOpeningBalance = Boolean(ob) && ob.amount !== undefined && ob.amount !== null && ob.amount !== '' && Number(ob.amount) !== 0;
+    if (hasOpeningBalance && req.user.role !== 'Admin') {
+      return res.status(403).json({ message: 'Only the owner can add an old debt' });
+    }
+    const entry = hasOpeningBalance ? parseOpeningBalance(ob) : null;
+
+    if (!entry) {
+      const customer = await Customer.create({ ...payload, shopId: req.user.shopId });
+      return res.status(201).json(customer);
+    }
+
+    let customer;
+    let sale;
+    const transaction = await sequelize.transaction();
+    try {
+      customer = await Customer.create({ ...payload, shopId: req.user.shopId }, { transaction });
+      sale = await createCustomerOpeningBalance({ shopId: req.user.shopId, customerId: customer.id, userId: req.user.id, ...entry, transaction });
+      await transaction.commit();
+    } catch (error) {
+      if (!transaction.finished) await transaction.rollback();
+      throw error;
+    }
+
+    await auditController.logAction(
+      req.user.id,
+      req.user.shopId,
+      'CREATE',
+      'OPENING_BALANCE',
+      customer.id,
+      { customer: customer.name, saleId: sale.id, amount: entry.amount, since: entry.since.day, dueDate: entry.dueDate },
+      req
+    );
 
     res.status(201).json(customer);
   } catch (error) {
@@ -143,7 +176,7 @@ exports.deleteCustomer = async (req, res, next) => {
 
     const linkedSales = await Sale.count({ where: { customerId: customer.id, shopId: req.user.shopId } });
     if (linkedSales > 0) {
-      return res.status(400).json({ message: 'Customer has sales history and cannot be deleted' });
+      return res.status(400).json({ message: 'Customer has sales or an old debt recorded and cannot be deleted. Mark them inactive instead.' });
     }
 
     await customer.destroy();

@@ -76,7 +76,7 @@ exports.getAllShops = async (req, res, next) => {
          FROM "shops" s
          LEFT JOIN (SELECT "shopId", COUNT(*) AS cnt FROM "users" GROUP BY "shopId") u ON u."shopId" = s.id
          LEFT JOIN (SELECT "shopId", COUNT(*) AS cnt FROM "products" GROUP BY "shopId") p ON p."shopId" = s.id
-         LEFT JOIN (SELECT "shopId", COUNT(*) AS cnt FROM "sales" GROUP BY "shopId") sale ON sale."shopId" = s.id
+         LEFT JOIN (SELECT "shopId", COUNT(*) AS cnt FROM "sales" WHERE "isOpeningBalance" = false GROUP BY "shopId") sale ON sale."shopId" = s.id
          ORDER BY s."createdAt" DESC`,
         { type: sequelize.QueryTypes.SELECT }
       ),
@@ -130,7 +130,7 @@ exports.getOverview = async (req, res, next) => {
          FROM "shops" s
          LEFT JOIN (SELECT "shopId", COUNT(*) AS user_count FROM "users" GROUP BY "shopId") u ON u."shopId" = s.id
          LEFT JOIN (SELECT "shopId", COUNT(*) AS product_count FROM "products" GROUP BY "shopId") p ON p."shopId" = s.id
-         LEFT JOIN (SELECT "shopId", COUNT(*) AS sale_count FROM "sales" GROUP BY "shopId") sale ON sale."shopId" = s.id
+         LEFT JOIN (SELECT "shopId", COUNT(*) AS sale_count FROM "sales" WHERE "isOpeningBalance" = false GROUP BY "shopId") sale ON sale."shopId" = s.id
          LEFT JOIN (
            SELECT
              sl."shopId",
@@ -139,7 +139,7 @@ exports.getOverview = async (req, res, next) => {
              u2."role" AS "lastCashierRole"
            FROM "sales" sl
            LEFT JOIN "users" u2 ON u2.id = sl."cashierId"
-           WHERE sl.id IN (SELECT MAX(id) FROM "sales" GROUP BY "shopId")
+           WHERE sl.id IN (SELECT MAX(id) FROM "sales" WHERE "isOpeningBalance" = false GROUP BY "shopId")
          ) la ON la."shopId" = s.id
          ORDER BY s."createdAt" DESC`,
         { type: sequelize.QueryTypes.SELECT }
@@ -239,7 +239,7 @@ exports.getDashboard = async (req, res, next) => {
          FROM "shops" s
          LEFT JOIN (SELECT "shopId", COUNT(*) AS cnt FROM "users" GROUP BY "shopId") u ON u."shopId" = s.id
          LEFT JOIN (SELECT "shopId", COUNT(*) AS cnt FROM "products" GROUP BY "shopId") p ON p."shopId" = s.id
-         LEFT JOIN (SELECT "shopId", COUNT(*) AS cnt FROM "sales" GROUP BY "shopId") sale ON sale."shopId" = s.id
+         LEFT JOIN (SELECT "shopId", COUNT(*) AS cnt FROM "sales" WHERE "isOpeningBalance" = false GROUP BY "shopId") sale ON sale."shopId" = s.id
          ORDER BY s."createdAt" DESC`,
         { type: sequelize.QueryTypes.SELECT }
       ),
@@ -248,7 +248,7 @@ exports.getDashboard = async (req, res, next) => {
           [sequelize.fn('to_char', sequelize.col('Sale.createdAt'), 'YYYY-MM-DD'), 'day'],
           [sequelize.fn('COUNT', sequelize.col('Sale.id')), 'count'],
         ],
-        where: { createdAt: { [Op.gte]: trendStart } },
+        where: { createdAt: { [Op.gte]: trendStart }, isOpeningBalance: false },
         group: [sequelize.fn('to_char', sequelize.col('Sale.createdAt'), 'YYYY-MM-DD')],
         raw: true,
       }),
@@ -274,7 +274,7 @@ exports.getDashboard = async (req, res, next) => {
       User.count({ where: { isVerified: false, email: { [Op.not]: null } } }),
       User.count({ where: { shopId: { [Op.not]: null } } }),
       Product.count(),
-      Sale.count(),
+      Sale.count({ where: { isOpeningBalance: false } }),
       Shop.count({ where: { createdAt: { [Op.gte]: todayStart } } }),
     ]);
 
@@ -361,7 +361,7 @@ exports.getShopDetail = async (req, res, next) => {
         User.findOne({ where: { shopId, role: 'Admin' }, attributes: ['id', 'name', 'username', 'email', 'isVerified', 'createdAt'], order: [['createdAt', 'ASC']] }),
         User.count({ where: { shopId } }),
         Product.count({ where: { shopId } }),
-        Sale.count({ where: { shopId } }),
+        Sale.count({ where: { shopId, isOpeningBalance: false } }),
         Customer.count({ where: { shopId } }),
         Expense.count({ where: { shopId } }),
         SaleReturn.count({ where: { shopId } }),

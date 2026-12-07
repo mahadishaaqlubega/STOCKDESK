@@ -33,7 +33,7 @@ async function closeMissingDaysForShop(shop, existingDates, now) {
   const rows = await sequelize.query(
     `SELECT DISTINCT to_char("createdAt", 'YYYY-MM-DD') AS "d"
        FROM "sales"
-      WHERE "shopId" = :shopId AND "createdAt" < :today`,
+      WHERE "shopId" = :shopId AND "createdAt" < :today AND "isOpeningBalance" = false`,
     { replacements: { shopId, today: startOfDay(now) }, type: QueryTypes.SELECT }
   );
 

@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { Op, QueryTypes } = require('sequelize');
 const { Supplier, Purchase, PurchaseItem, SupplierPayment, Product, StockIn, User, sequelize } = require('../models');
 const auditController = require('./auditController');
+const { parseOpeningBalance, createSupplierOpeningBalance, removeSupplierOpeningBalance } = require('../utils/openingBalance');
 
 const PAYMENT_METHODS = ['Cash', 'Mobile Money', 'Bank', 'Card'];
 
@@ -52,8 +53,12 @@ exports.listSuppliers = async (req, res, next) => {
               p."lastPurchaseDate"
        FROM "suppliers" s
        LEFT JOIN (
-         SELECT "supplierId", COUNT(*) AS "purchaseCount", SUM("total") AS "purchased",
-                SUM("balanceDue") AS "balance", MAX("purchaseDate") AS "lastPurchaseDate"
+         -- Old debts count toward what is owed, not toward what was bought.
+         SELECT "supplierId",
+                COUNT(*) FILTER (WHERE NOT "isOpeningBalance") AS "purchaseCount",
+                SUM("total") FILTER (WHERE NOT "isOpeningBalance") AS "purchased",
+                SUM("balanceDue") AS "balance",
+                MAX("purchaseDate") FILTER (WHERE NOT "isOpeningBalance") AS "lastPurchaseDate"
          FROM "purchases" WHERE "shopId" = :shopId GROUP BY "supplierId"
        ) p ON p."supplierId" = s.id
        WHERE s."shopId" = :shopId
@@ -70,9 +75,92 @@ exports.createSupplier = async (req, res, next) => {
   try {
     const payload = supplierPayload(req.body);
     if (!payload.name) return res.status(400).json({ message: 'Supplier name is required' });
-    const supplier = await Supplier.create({ ...payload, shopId: req.user.shopId });
+
+    // Optional old debt the shop already owes this supplier, saved with the
+    // supplier so neither exists without the other.
+    const ob = req.body.openingBalance;
+    const entry = ob && ob.amount !== undefined && ob.amount !== null && ob.amount !== '' && Number(ob.amount) !== 0 ? parseOpeningBalance(ob) : null;
+    if (!entry) {
+      const supplier = await Supplier.create({ ...payload, shopId: req.user.shopId });
+      return res.status(201).json(supplier);
+    }
+
+    let supplier;
+    let purchase;
+    const transaction = await sequelize.transaction();
+    try {
+      supplier = await Supplier.create({ ...payload, shopId: req.user.shopId }, { transaction });
+      purchase = await createSupplierOpeningBalance({ shopId: req.user.shopId, supplierId: supplier.id, userId: req.user.id, ...entry, transaction });
+      await transaction.commit();
+    } catch (error) {
+      if (!transaction.finished) await transaction.rollback();
+      throw error;
+    }
+    await auditController.logAction(
+      req.user.id,
+      req.user.shopId,
+      'CREATE',
+      'SUPPLIER_OPENING_BALANCE',
+      supplier.id,
+      { supplier: supplier.name, purchaseId: purchase.id, amount: entry.amount, since: entry.since.day, dueDate: entry.dueDate },
+      req
+    );
     res.status(201).json(supplier);
   } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/suppliers/:id/opening-balance - { amount, since?, dueDate?, notes? }.
+// Records money the shop already owed this supplier before using StockDesk.
+exports.addOpeningBalance = async (req, res, next) => {
+  try {
+    const entry = parseOpeningBalance(req.body);
+    const supplier = await Supplier.findOne({ where: { id: req.params.id, shopId: req.user.shopId }, attributes: ['id', 'name'] });
+    if (!supplier) return res.status(404).json({ message: 'Supplier not found' });
+    const purchase = await createSupplierOpeningBalance({ shopId: req.user.shopId, supplierId: supplier.id, userId: req.user.id, ...entry });
+    await auditController.logAction(
+      req.user.id,
+      req.user.shopId,
+      'CREATE',
+      'SUPPLIER_OPENING_BALANCE',
+      supplier.id,
+      { supplier: supplier.name, purchaseId: purchase.id, amount: entry.amount, since: entry.since.day, dueDate: entry.dueDate },
+      req
+    );
+    res.status(201).json({ id: purchase.id, amount: entry.amount, since: entry.since.day, dueDate: entry.dueDate, notes: entry.notes });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// DELETE /api/suppliers/:id/opening-balance/:purchaseId - only while
+// nothing has been paid on it.
+exports.removeOpeningBalance = async (req, res, next) => {
+  let transaction;
+  try {
+    const supplier = await Supplier.findOne({ where: { id: req.params.id, shopId: req.user.shopId }, attributes: ['id', 'name'] });
+    if (!supplier) return res.status(404).json({ message: 'Supplier not found' });
+    transaction = await sequelize.transaction();
+    const purchase = await removeSupplierOpeningBalance({
+      shopId: req.user.shopId,
+      supplierId: supplier.id,
+      purchaseId: Number(req.params.purchaseId),
+      transaction,
+    });
+    await transaction.commit();
+    await auditController.logAction(
+      req.user.id,
+      req.user.shopId,
+      'DELETE',
+      'SUPPLIER_OPENING_BALANCE',
+      supplier.id,
+      { supplier: supplier.name, purchaseId: purchase.id, amount: Number(purchase.total) },
+      req
+    );
+    res.status(204).send();
+  } catch (error) {
+    if (transaction && !transaction.finished) await transaction.rollback();
     next(error);
   }
 };
@@ -116,20 +204,20 @@ exports.supplierStatement = async (req, res, next) => {
     const [openPurchases, payments, totals] = await Promise.all([
       Purchase.findAll({
         where: { shopId: req.user.shopId, supplierId: supplier.id, balanceDue: { [Op.gt]: 0 } },
-        attributes: ['id', 'reference', 'purchaseDate', 'total', 'amountPaid', 'balanceDue', 'dueDate'],
+        attributes: ['id', 'reference', 'purchaseDate', 'total', 'amountPaid', 'balanceDue', 'dueDate', 'isOpeningBalance', 'notes'],
         order: [['purchaseDate', 'ASC'], ['id', 'ASC']],
       }),
       SupplierPayment.findAll({
         where: { shopId: req.user.shopId, supplierId: supplier.id },
         include: [
           { model: User, as: 'paidBy', attributes: ['id', 'name'] },
-          { model: Purchase, as: 'purchase', attributes: ['id', 'reference'] },
+          { model: Purchase, as: 'purchase', attributes: ['id', 'reference', 'isOpeningBalance'] },
         ],
         order: [['createdAt', 'DESC']],
         limit: 100,
       }),
       Purchase.findOne({
-        where: { shopId: req.user.shopId, supplierId: supplier.id },
+        where: { shopId: req.user.shopId, supplierId: supplier.id, isOpeningBalance: false },
         attributes: [
           [sequelize.fn('COALESCE', sequelize.fn('SUM', sequelize.col('total')), 0), 'purchased'],
           [sequelize.fn('COUNT', sequelize.col('id')), 'purchaseCount'],
@@ -209,7 +297,8 @@ exports.listPurchases = async (req, res, next) => {
   try {
     const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
     const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
-    const where = { shopId: req.user.shopId };
+    // Old debts are not deliveries; they show on the supplier's account.
+    const where = { shopId: req.user.shopId, isOpeningBalance: false };
     if (req.query.supplierId) where.supplierId = Number(req.query.supplierId);
     if (req.query.unpaid === '1') where.balanceDue = { [Op.gt]: 0 };
     const purchases = await Purchase.findAll({

@@ -14,6 +14,9 @@ router.delete('/:id/prices/:productId', authenticate, authorize(['Admin']), cust
 router.get('/:id/credit', authenticate, authorize(['Admin', 'Staff']), creditController.customerStatement);
 router.post('/:id/reminders', authenticate, authorize(['Admin', 'Staff']), customerController.recordReminder);
 router.post('/:id/payments', authenticate, authorize(['Admin', 'Staff']), creditController.recordPayment);
+// Old debts from before the shop used StockDesk: the owner only.
+router.post('/:id/opening-balance', authenticate, authorize(['Admin']), creditController.addOpeningBalance);
+router.delete('/:id/opening-balance/:saleId', authenticate, authorize(['Admin']), creditController.removeOpeningBalance);
 router.post('/', authenticate, authorize(['Admin', 'Staff']), customerController.createCustomer);
 router.put('/:id', authenticate, authorize(['Admin', 'Staff']), customerController.updateCustomer);
 router.delete('/:id', authenticate, authorize(['Admin']), customerController.deleteCustomer);

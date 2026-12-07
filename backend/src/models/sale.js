@@ -92,6 +92,19 @@ Sale.init(
       type: DataTypes.STRING(64),
       allowNull: true,
     },
+    // An old debt the customer already owed before the shop used StockDesk.
+    // It is not a sale: no items, total 0 (so no takings figure can ever
+    // include it), creditAmount/balanceDue hold the debt, createdAt is the
+    // day it was owed from. Every sales report must leave these rows out.
+    isOpeningBalance: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
+    notes: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+    },
     shopId: {
       type: DataTypes.INTEGER,
       allowNull: true,

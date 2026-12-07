@@ -52,6 +52,14 @@ Purchase.init(
       type: DataTypes.TEXT,
       allowNull: true,
     },
+    // What the shop already owed this supplier before it used StockDesk. No
+    // items and no stock: total = balanceDue = the debt, purchaseDate is the
+    // day it was owed from. Purchase totals and lists leave these rows out.
+    isOpeningBalance: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
     createdByUserId: {
       type: DataTypes.INTEGER,
       allowNull: true,

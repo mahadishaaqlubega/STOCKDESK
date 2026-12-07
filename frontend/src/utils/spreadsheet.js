@@ -25,6 +25,9 @@ export const CUSTOMER_COLUMNS = {
   email: ['email', 'emailaddress', 'mail'],
   address: ['address', 'location', 'town', 'area'],
   notes: ['notes', 'note', 'comments', 'remarks'],
+  // Money already owed before StockDesk. Not "Owes": that is the export's
+  // current-balance column, and re-importing an export must not add debt.
+  openingBalance: ['olddebt', 'openingbalance', 'balancebroughtforward', 'broughtforward', 'debt'],
 };
 
 function cellValue(value) {

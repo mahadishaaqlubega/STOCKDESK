@@ -30,15 +30,17 @@ function tendersFromSplits(splits) {
 // handed back for returns, so the owner can tie it to the drawer.
 async function paymentBreakdown(shopId, start, end) {
   const createdAt = { [Op.gte]: start, [Op.lte]: end };
+  // Old debts recorded from before StockDesk were not sold in this period.
+  const isOpeningBalance = false;
   const [singleRows, splitRows, debtRows, soldOnCredit, cashRefunds] = await Promise.all([
     Sale.findAll({
-      where: { shopId, createdAt, paymentMethod: TENDERS },
+      where: { shopId, createdAt, isOpeningBalance, paymentMethod: TENDERS },
       attributes: ['paymentMethod', [fn('SUM', col('total')), 'amount']],
       group: ['paymentMethod'],
       raw: true,
     }),
     Sale.findAll({
-      where: { shopId, createdAt, paymentMethod: ['Split', 'Credit'] },
+      where: { shopId, createdAt, isOpeningBalance, paymentMethod: ['Split', 'Credit'] },
       attributes: ['paymentSplits'],
       raw: true,
     }),
@@ -48,7 +50,7 @@ async function paymentBreakdown(shopId, start, end) {
       group: ['method'],
       raw: true,
     }),
-    Sale.sum('creditAmount', { where: { shopId, createdAt } }),
+    Sale.sum('creditAmount', { where: { shopId, createdAt, isOpeningBalance } }),
     SaleReturn.sum('cashRefund', { where: { shopId, createdAt } }),
   ]);
 

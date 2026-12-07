@@ -15,5 +15,7 @@ router.put('/:id', supplierController.updateSupplier);
 router.delete('/:id', supplierController.deleteSupplier);
 router.get('/:id/statement', supplierController.supplierStatement);
 router.post('/:id/payments', supplierController.paySupplier);
+router.post('/:id/opening-balance', supplierController.addOpeningBalance);
+router.delete('/:id/opening-balance/:purchaseId', supplierController.removeOpeningBalance);
 
 module.exports = router;

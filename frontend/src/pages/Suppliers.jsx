@@ -11,6 +11,8 @@ import {
   fetchSuppliers,
   paySupplier,
   updateSupplier,
+  addSupplierOldDebt,
+  removeSupplierOldDebt,
 } from '../utils/api';
 import { formatMoney } from '../utils/format';
 import useBodyScrollLock from '../hooks/useBodyScrollLock';
@@ -34,7 +36,8 @@ import {
 } from '../components/ui';
 
 const PAY_METHODS = ['Cash', 'Mobile Money', 'Bank', 'Card'];
-const emptySupplier = { id: null, name: '', phone: '', whatsapp: '', email: '', address: '', notes: '' };
+const emptySupplier = { id: null, name: '', phone: '', whatsapp: '', email: '', address: '', notes: '', oldDebt: '', oldDebtSince: '' };
+const emptyOldDebt = { amount: '', since: '', notes: '' };
 
 const localISO = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const shortDate = (value) => (value ? new Date(`${String(value).slice(0, 10)}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '-');
@@ -93,7 +96,8 @@ export default function Suppliers() {
   const owed = suppliers.reduce((sum, s) => sum + Number(s.balance || 0), 0);
   const monthStart = localISO(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const boughtThisMonth = purchases.filter((p) => String(p.purchaseDate) >= monthStart).reduce((sum, p) => sum + Number(p.total || 0), 0);
-  const unpaidCount = purchases.filter((p) => Number(p.balanceDue) > 0).length;
+  // Suppliers rather than purchases: an old debt from before StockDesk is owed but is not a purchase.
+  const owedSuppliers = suppliers.filter((s) => Number(s.balance) > 0).length;
 
   const visibleSuppliers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -110,11 +114,15 @@ export default function Suppliers() {
     if (savingSupplier) return;
     setSavingSupplier(true);
     try {
-      const saved = supplierForm.id ? await updateSupplier(supplierForm.id, supplierForm) : await createSupplier(supplierForm);
+      const { oldDebt, oldDebtSince, ...details } = supplierForm;
+      const owes = !supplierForm.id && Number(oldDebt) > 0;
+      const saved = supplierForm.id
+        ? await updateSupplier(supplierForm.id, details)
+        : await createSupplier({ ...details, ...(owes ? { openingBalance: { amount: Number(oldDebt), since: oldDebtSince || undefined } } : {}) });
       const returnTo = supplierForm.returnToPurchase;
       setSupplierForm(null);
       await load();
-      flash(supplierForm.id ? 'Supplier updated.' : `${saved.name} added.`);
+      flash(supplierForm.id ? 'Supplier updated.' : owes ? `${saved.name} added. You owe them ${money(oldDebt)} from before.` : `${saved.name} added.`);
       if (returnTo) setPurchaseForm({ ...returnTo, supplierId: String(saved.id) });
     } catch (error) {
       flash(error.message);
@@ -141,6 +149,37 @@ export default function Suppliers() {
       setStatement({ supplier, data, error: '', pay: { amount: data.balance > 0 ? String(data.balance) : '', method: 'Cash', notes: '' } });
     } catch (error) {
       setStatement({ supplier, data: null, error: error.message });
+    }
+  };
+
+  const refreshStatement = async () => {
+    const data = await fetchSupplierStatement(statement.supplier.id);
+    setStatement((prev) => ({ ...prev, data, oldDebt: null, oldDebtSaving: false, pay: { amount: data.balance > 0 ? String(data.balance) : '', method: prev.pay?.method || 'Cash', notes: '' } }));
+    load();
+  };
+
+  const submitOldDebt = async (event) => {
+    event.preventDefault();
+    if (statement.oldDebtSaving) return;
+    const form = statement.oldDebt;
+    setStatement((prev) => ({ ...prev, oldDebtSaving: true, error: '' }));
+    try {
+      await addSupplierOldDebt(statement.supplier.id, { amount: Number(form.amount), since: form.since || undefined, notes: form.notes || undefined });
+      await refreshStatement();
+      flash(`Old debt of ${money(form.amount)} added.`);
+    } catch (error) {
+      setStatement((prev) => ({ ...prev, oldDebtSaving: false, error: error.message }));
+    }
+  };
+
+  const removeOldDebt = async (purchase) => {
+    if (!window.confirm(`Remove the old debt of ${money(purchase.balanceDue)}? Use this only if it was entered by mistake.`)) return;
+    try {
+      await removeSupplierOldDebt(statement.supplier.id, purchase.id);
+      await refreshStatement();
+      flash('Old debt removed.');
+    } catch (error) {
+      setStatement((prev) => ({ ...prev, error: error.message }));
     }
   };
 
@@ -251,7 +290,7 @@ export default function Suppliers() {
     <div className="space-y-5">
       <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatTile label="Suppliers" value={active.length.toLocaleString()} hint={`${suppliers.length - active.length} archived`} icon={truckIcon} />
-        <StatTile label="You owe suppliers" value={money(owed)} hint={`${unpaidCount} unpaid purchase${unpaidCount === 1 ? '' : 's'}`} tone={owed > 0 ? 'warning' : 'default'} iconTone="warning" icon={statIcons.credit} />
+        <StatTile label="You owe suppliers" value={money(owed)} hint={`${owedSuppliers} supplier${owedSuppliers === 1 ? '' : 's'} to pay`} tone={owed > 0 ? 'warning' : 'default'} iconTone="warning" icon={statIcons.credit} />
         <StatTile label="Bought this month" value={money(boughtThisMonth)} hint="Stock received" iconTone="info" icon={statIcons.box} />
         <StatTile label="Purchases" value={purchases.length.toLocaleString()} hint="Most recent 200" iconTone="violet" icon={statIcons.receipt} />
       </section>
@@ -393,6 +432,22 @@ export default function Suppliers() {
           <Field label="Email"><input type="email" value={supplierForm.email} onChange={(e) => setSupplierForm((p) => ({ ...p, email: e.target.value }))} className={fieldInput} placeholder="Optional" /></Field>
           <Field label="Address"><input value={supplierForm.address} onChange={(e) => setSupplierForm((p) => ({ ...p, address: e.target.value }))} className={fieldInput} placeholder="Optional" /></Field>
           <Field label="Notes"><textarea rows="3" value={supplierForm.notes} onChange={(e) => setSupplierForm((p) => ({ ...p, notes: e.target.value }))} className={fieldInput} placeholder="What they supply, payment terms…" /></Field>
+          {!supplierForm.id ? (
+            <div className="app-panel-soft space-y-3 rounded-xl border p-3.5">
+              <div>
+                <p className="text-sm font-medium text-[var(--text-primary)]">Already owe them?</p>
+                <p className="text-xs text-[var(--text-muted)]">Money you owed this supplier before you started using StockDesk. It is added to what you owe, without adding stock.</p>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label={`Old debt (${currency})`}>
+                  <input inputMode="decimal" value={supplierForm.oldDebt} onChange={(e) => { const v = e.target.value.trim(); if (v === '' || /^\d*\.?\d*$/.test(v)) setSupplierForm((p) => ({ ...p, oldDebt: v })); }} className={fieldInput} placeholder="0" />
+                </Field>
+                <Field label="Owed since">
+                  <input type="date" max={localISO(new Date())} value={supplierForm.oldDebtSince} onChange={(e) => setSupplierForm((p) => ({ ...p, oldDebtSince: e.target.value }))} className={fieldInput} />
+                </Field>
+              </div>
+            </div>
+          ) : null}
         </Drawer>
       ) : null}
 
@@ -552,6 +607,33 @@ export default function Suppliers() {
             statement.error ? <Alert tone="danger">{statement.error}</Alert> : <SkeletonRows rows={3} />
           ) : (
             <div className="space-y-5">
+              {statement.oldDebt ? (
+                <form onSubmit={submitOldDebt} className="space-y-3 rounded-xl border border-[var(--accent)] p-4">
+                  <div>
+                    <p className="text-sm font-semibold text-[var(--text-primary)]">Add old debt</p>
+                    <p className="text-xs text-[var(--text-muted)]">Money you owed {statement.supplier.name} before you used StockDesk. It is added to what you owe. No stock is added.</p>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label={`Amount (${currency})`}>
+                      <input inputMode="decimal" required autoFocus value={statement.oldDebt.amount} onChange={(e) => { const v = e.target.value.trim(); if (v === '' || /^\d*\.?\d*$/.test(v)) setStatement((p) => ({ ...p, oldDebt: { ...p.oldDebt, amount: v } })); }} className={fieldInput} />
+                    </Field>
+                    <Field label="Owed since">
+                      <input type="date" max={localISO(new Date())} value={statement.oldDebt.since} onChange={(e) => setStatement((p) => ({ ...p, oldDebt: { ...p.oldDebt, since: e.target.value } }))} className={fieldInput} />
+                    </Field>
+                  </div>
+                  <input value={statement.oldDebt.notes} onChange={(e) => setStatement((p) => ({ ...p, oldDebt: { ...p.oldDebt, notes: e.target.value } }))} maxLength={500} placeholder="Note (optional), e.g. invoice 0042 from June" className="app-input w-full rounded-lg border px-3 py-2.5 text-sm" />
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => setStatement((p) => ({ ...p, oldDebt: null, error: '' }))} className="app-btn-secondary flex-1 rounded-lg border px-4 py-2.5 text-sm font-medium">Cancel</button>
+                    <button type="submit" disabled={statement.oldDebtSaving} className="app-btn-primary flex-[2] rounded-lg px-4 py-2.5 text-sm disabled:opacity-60">{statement.oldDebtSaving ? 'Saving…' : 'Add old debt'}</button>
+                  </div>
+                </form>
+              ) : (
+                <button type="button" onClick={() => setStatement((p) => ({ ...p, oldDebt: { ...emptyOldDebt }, error: '' }))} className="text-sm font-medium text-[var(--accent-strong)] hover:underline">
+                  + Add old debt (owed before StockDesk)
+                </button>
+              )}
+              {statement.error ? <Alert tone="danger">{statement.error}</Alert> : null}
+
               {statement.data.balance > 0 ? (
                 <form onSubmit={submitPayment} className="app-panel-soft space-y-3 rounded-xl border p-4">
                   <p className="text-sm text-[var(--text-secondary)]">You owe <strong className="text-amber-600 dark:text-amber-300">{money(statement.data.balance)}</strong>. Payments clear the oldest purchases first.</p>
@@ -562,7 +644,6 @@ export default function Suppliers() {
                     </select>
                   </div>
                   <input value={statement.pay.notes} onChange={(e) => setStatement((p) => ({ ...p, pay: { ...p.pay, notes: e.target.value } }))} placeholder="Note (optional), e.g. bank reference" className="app-input w-full rounded-lg border px-3 py-2.5 text-sm" />
-                  {statement.error ? <Alert tone="danger">{statement.error}</Alert> : null}
                   <button type="submit" disabled={statement.saving} className="app-btn-primary w-full rounded-lg px-4 py-2.5 text-sm disabled:opacity-60">{statement.saving ? 'Saving…' : 'Record payment'}</button>
                 </form>
               ) : (
@@ -571,15 +652,23 @@ export default function Suppliers() {
 
               {statement.data.openPurchases.length ? (
                 <div>
-                  <p className="mb-2 text-xs font-medium text-[var(--text-muted)]">Unpaid purchases</p>
+                  <p className="mb-2 text-xs font-medium text-[var(--text-muted)]">Unpaid purchases and old debts</p>
                   <div className="space-y-2">
                     {statement.data.openPurchases.map((p) => {
                       const overdue = p.dueDate && new Date(`${p.dueDate}T23:59:59`) < new Date();
+                      const old = p.isOpeningBalance;
                       return (
                         <div key={p.id} className="app-panel-soft flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm">
                           <div className="min-w-0">
-                            <p className="font-medium text-[var(--text-primary)]">{p.reference || `Purchase #${p.id}`} · {shortDate(p.purchaseDate)}</p>
-                            <p className={`text-xs ${overdue ? 'font-semibold text-red-500' : 'text-[var(--text-muted)]'}`}>Total {money(p.total)}{p.dueDate ? ` · due ${shortDate(p.dueDate)}${overdue ? ' (overdue)' : ''}` : ''}</p>
+                            <p className="font-medium text-[var(--text-primary)]">
+                              {old ? <>Old debt <span className="font-normal text-[var(--text-muted)]">· owed since {shortDate(p.purchaseDate)}</span></> : <>{p.reference || `Purchase #${p.id}`} · {shortDate(p.purchaseDate)}</>}
+                            </p>
+                            <p className={`text-xs ${overdue ? 'font-semibold text-red-500' : 'text-[var(--text-muted)]'}`}>
+                              {old ? 'Was' : 'Total'} {money(p.total)}{p.dueDate ? ` · due ${shortDate(p.dueDate)}${overdue ? ' (overdue)' : ''}` : ''}{old && p.notes ? ` · ${p.notes}` : ''}
+                            </p>
+                            {old && Number(p.balanceDue) === Number(p.total) ? (
+                              <button type="button" onClick={() => removeOldDebt(p)} className="mt-1 text-xs font-medium text-[var(--danger)] hover:underline">Remove (entered by mistake)</button>
+                            ) : null}
                           </div>
                           <span className="num shrink-0 font-semibold text-amber-600 dark:text-amber-300">{money(p.balanceDue)}</span>
                         </div>
@@ -599,7 +688,7 @@ export default function Suppliers() {
                       <div key={pay.id} className="flex items-center justify-between gap-3 border-b border-[var(--border-default)] pb-2 text-sm last:border-0">
                         <div className="min-w-0">
                           <p className="text-[var(--text-primary)]">{new Date(pay.createdAt).toLocaleString()} · {pay.method}</p>
-                          <p className="text-xs text-[var(--text-muted)]">{pay.purchase?.reference || `Purchase #${pay.purchaseId}`}{pay.paidBy ? ` · by ${pay.paidBy.name}` : ''}{pay.notes ? ` · ${pay.notes}` : ''}</p>
+                          <p className="text-xs text-[var(--text-muted)]">{pay.purchase?.isOpeningBalance ? 'Old debt' : pay.purchase?.reference || `Purchase #${pay.purchaseId}`}{pay.paidBy ? ` · by ${pay.paidBy.name}` : ''}{pay.notes ? ` · ${pay.notes}` : ''}</p>
                         </div>
                         <span className="num shrink-0 font-semibold text-[var(--text-primary)]">−{money(pay.amount)}</span>
                       </div>
